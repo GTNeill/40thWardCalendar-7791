@@ -703,6 +703,47 @@ interface ResolvedFeeds {
   rss: { url: string; name: string; pageUrl: string }[];
 }
 
+/** One source found on a page by /api/admin/discover-feeds. */
+interface FoundSource {
+  kind: keyof FeedSettings;
+  value: string;
+  name: string;
+  pageUrl: string;
+  verified: boolean;
+  note: string;
+  line: string;
+}
+
+interface DiscoverResult {
+  pageUrl: string;
+  siteName: string;
+  found: FoundSource[];
+  blocked: boolean;
+  message: string;
+}
+
+const KIND_LABELS: Record<keyof FeedSettings, string> = {
+  ics: "Calendar feed",
+  squarespace: "Squarespace",
+  rss: "Events RSS",
+};
+
+function safeDecode(s: string): string {
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
+/** Is this source already a line in its textarea? Compares the first field, loosely. */
+function isAlreadyListed(raw: string, f: FoundSource): boolean {
+  const norm = (v: string) => safeDecode(v.trim()).toLowerCase().replace(/^webcals?:/, "https:").replace(/\/+$/, "");
+  const want = norm(f.value);
+  return raw.split(/\r?\n/).some(l => {
+    const t = l.trim();
+    if (!t || t.startsWith("#")) return false;
+    const first = norm(t.split("|")[0]);
+    return first === want || (!!want && first.includes(want));
+  });
+}
+
 const AREA_LABELS: Record<keyof FeedSettings, string> = {
   ics: "Calendar feeds, one per line",
   squarespace: "Squarespace sources, one per line",
@@ -717,7 +758,45 @@ function FeedSourcesPanel({ theme }: { theme: ReturnType<typeof useTheme>["theme
   const [status, setStatus] = useState<{ msg: string; ok: boolean } | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // "Find calendars on a page"
+  const [finderUrl, setFinderUrl] = useState("");
+  const [finding, setFinding] = useState(false);
+  const [finderError, setFinderError] = useState("");
+  const [finderResult, setFinderResult] = useState<DiscoverResult | null>(null);
+
   useUnsavedGuard(dirty);
+
+  const findCalendars = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!finderUrl.trim() || finding) return;
+    setFinding(true);
+    setFinderError("");
+    setFinderResult(null);
+    try {
+      const res = await adminFetch("/api/admin/discover-feeds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: finderUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Search failed");
+      setFinderResult(data as DiscoverResult);
+    } catch (err: any) {
+      setFinderError(err.message ?? "Search failed");
+    } finally {
+      setFinding(false);
+    }
+  };
+
+  // Adds the line to the right box. It is not saved until "Save Sources".
+  const addFound = (f: FoundSource) => {
+    setFeeds(cur => {
+      if (!cur || isAlreadyListed(cur[f.kind], f)) return cur;
+      const existing = cur[f.kind].replace(/\s+$/, "");
+      return { ...cur, [f.kind]: existing ? `${existing}\n${f.line}` : f.line };
+    });
+    setDirty(true);
+  };
 
   useEffect(() => {
     adminFetch("/api/admin/feeds")
@@ -839,6 +918,116 @@ function FeedSourcesPanel({ theme }: { theme: ReturnType<typeof useTheme>["theme
       </div>
 
       <div style={{ display: "grid", gap: "16px" }}>
+        <div style={{
+          border: `1px solid ${theme.border}`,
+          borderRadius: "8px",
+          padding: "12px 14px",
+          background: `${theme.primary}0d`,
+        }}>
+          <form onSubmit={findCalendars}>
+            <label htmlFor="feeds-finder" style={labelStyle}>
+              Find calendars on a web page
+            </label>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <input
+                id="feeds-finder"
+                type="text"
+                inputMode="url"
+                value={finderUrl}
+                placeholder="https://example.org/events"
+                onChange={e => setFinderUrl(e.target.value)}
+                style={{
+                  ...SETTINGS_FIELD_STYLE,
+                  background: theme.surface,
+                  color: theme.textPrimary,
+                  borderColor: theme.border,
+                  flex: 1,
+                }}
+              />
+              <button
+                type="submit"
+                disabled={finding || !finderUrl.trim()}
+                style={{
+                  padding: "7px 16px",
+                  background: theme.primary,
+                  border: `1px solid ${theme.primary}`,
+                  borderRadius: "6px",
+                  color: "#fff",
+                  cursor: finding || !finderUrl.trim() ? "not-allowed" : "pointer",
+                  opacity: finding || !finderUrl.trim() ? 0.6 : 1,
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                }}
+              >{finding ? "Searching…" : "Find calendars"}</button>
+            </div>
+            <div style={hintStyle}>
+              Paste the address of an organization's events page. We'll look for a calendar the site can read
+              (an iCal / Google Calendar link, a Squarespace events page, or an events RSS feed), check that it
+              works, and let you add it. Not every page has one — that's normal.
+            </div>
+          </form>
+
+          <div aria-live="polite">
+            {finderError && (
+              <div style={{ marginTop: "10px", fontSize: "12px", color: "#e05555" }}>{finderError}</div>
+            )}
+            {finderResult && (
+              <div style={{ marginTop: "12px" }}>
+                {finderResult.message && (
+                  <div style={{
+                    fontSize: "12px", lineHeight: 1.5, marginBottom: finderResult.found.length ? "10px" : 0,
+                    color: finderResult.blocked ? theme.textPrimary : theme.textMuted,
+                    fontWeight: finderResult.blocked ? 600 : 400,
+                  }}>{finderResult.message}</div>
+                )}
+                {finderResult.found.map(f => {
+                  const added = isAlreadyListed(feeds[f.kind], f);
+                  return (
+                    <div key={`${f.kind}-${f.value}`} style={{
+                      display: "flex", alignItems: "flex-start", gap: "12px",
+                      padding: "8px 0", borderTop: `1px solid ${theme.border}`,
+                    }}>
+                      <div style={{ flex: 1, minWidth: 0, fontSize: "12px", lineHeight: 1.5 }}>
+                        <div style={{ color: theme.textPrimary, fontWeight: 600 }}>
+                          {f.name}{" "}
+                          <span style={{ fontWeight: 500, color: theme.textMuted }}>
+                            · {KIND_LABELS[f.kind]} · {f.verified ? "✓ works" : "⚠ may not work"}
+                          </span>
+                        </div>
+                        <div style={{ color: theme.textMuted, wordBreak: "break-all" }}>{f.value}</div>
+                        <div style={{ color: theme.textMuted }}>{f.note}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => addFound(f)}
+                        disabled={added}
+                        aria-label={`${added ? "Already added" : f.verified ? "Add" : "Add anyway"}: ${f.name}, ${KIND_LABELS[f.kind]}`}
+                        style={{
+                          padding: "6px 14px",
+                          background: "transparent",
+                          border: `1px solid ${added ? theme.border : theme.primary}`,
+                          borderRadius: "6px",
+                          color: added ? theme.textMuted : theme.primaryText,
+                          cursor: added ? "default" : "pointer",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          whiteSpace: "nowrap",
+                        }}
+                      >{added ? "Added" : f.verified ? "Add" : "Add anyway"}</button>
+                    </div>
+                  );
+                })}
+                {finderResult.found.some(f => isAlreadyListed(feeds[f.kind], f)) && dirty && (
+                  <div style={{ ...hintStyle, marginTop: "8px" }}>
+                    Added to the list below — press <strong>Save Sources</strong> to start using it. You can edit the name first.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         <div>
           <label htmlFor="feeds-ics" style={labelStyle}>
             Calendar Feeds <span style={{ opacity: 0.7 }}>(one per line)</span>

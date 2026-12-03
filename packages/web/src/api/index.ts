@@ -8,6 +8,7 @@ import { requireAdminAuth } from "./middleware/auth";
 import { fetchSquarespaceEvents } from "./connectors/squarespace";
 import { fetchRssEvents } from "./connectors/rss";
 import { cachedFetchText, clearFeedCache } from "./lib/safeFetch";
+import { discoverFromUrl } from "./lib/discover";
 import { DEFAULT_TZ, toChicagoISO } from "./lib/time";
 import { dedupeEvents, type DedupeCluster } from "./lib/dedupe";
 import {
@@ -852,6 +853,23 @@ const app = new Hono()
       }, 200);
     } catch (e: any) {
       return c.json({ error: e.message }, 500);
+    }
+  })
+
+  // ── Admin: look for calendar sources on a web page ────────────────────────
+  // Takes a page URL, returns the feeds it found (each checked to really
+  // work). Read-only: nothing is saved until the admin adds a line and saves.
+  // Fetches go through safeFetchText, so the SSRF/size/timeout guards apply.
+  .post("/admin/discover-feeds", requireAdminAuth, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}));
+      const url = typeof body.url === "string" ? body.url : "";
+      if (!url.trim()) return c.json({ error: "Enter the address of a web page." }, 400);
+      const result = await discoverFromUrl(url);
+      return c.json(result, 200);
+    } catch (e: any) {
+      // Bad/private URLs and network failures are the admin's input, not a server fault.
+      return c.json({ error: e?.message ?? "Could not read that page." }, 400);
     }
   })
 

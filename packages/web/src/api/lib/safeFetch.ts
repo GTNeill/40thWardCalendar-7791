@@ -114,6 +114,8 @@ export interface FeedResponse {
   status: number;
   contentType: string;
   text: string;
+  /** The site answered with a bot challenge (e.g. Cloudflare) instead of content. */
+  blocked?: boolean;
 }
 
 /** Fetch a URL as text with the guards above; the body is read and size-capped. */
@@ -132,7 +134,10 @@ export async function safeFetchText(
       continue;
     }
     const text = res.ok ? await readCapped(res, MAX_FEED_BYTES) : "";
-    return { ok: res.ok, status: res.status, contentType: res.headers.get("content-type") ?? "", text };
+    const blocked =
+      (res.headers.get("cf-mitigated") ?? "").toLowerCase() === "challenge" ||
+      (!res.ok && [403, 429, 503].includes(res.status) && /cloudflare/i.test(res.headers.get("server") ?? ""));
+    return { ok: res.ok, status: res.status, contentType: res.headers.get("content-type") ?? "", text, ...(blocked ? { blocked: true } : {}) };
   }
   throw new Error("too many redirects");
 }
