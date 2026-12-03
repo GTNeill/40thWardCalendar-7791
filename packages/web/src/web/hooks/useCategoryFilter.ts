@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { deleteCookie, getCookie, setCookie } from "../lib/cookies";
+import { deleteStored, getStored, setStored } from "../lib/cookies";
 
 /** Cookie holds a comma-separated list of category keys; absent/empty = "All". */
 const FILTER_COOKIE = "cc_category_filter";
@@ -7,19 +7,19 @@ const FILTER_COOKIE = "cc_category_filter";
 const REMEMBER_COOKIE = "cc_remember_filter";
 
 function readRemember(): boolean {
-  return getCookie(REMEMBER_COOKIE) === "1";
+  return getStored(REMEMBER_COOKIE) === "1";
 }
 
 function readInitialSelected(remember: boolean): Set<string> {
   if (!remember) return new Set();
-  const raw = getCookie(FILTER_COOKIE);
+  const raw = getStored(FILTER_COOKIE);
   if (!raw) return new Set();
   return new Set(raw.split(",").filter(Boolean));
 }
 
 function writeFilterCookie(selected: Set<string>): void {
-  if (selected.size === 0) deleteCookie(FILTER_COOKIE);
-  else setCookie(FILTER_COOKIE, [...selected].join(","));
+  if (selected.size === 0) deleteStored(FILTER_COOKIE);
+  else setStored(FILTER_COOKIE, [...selected].join(","));
 }
 
 /**
@@ -51,14 +51,14 @@ export function useCategoryFilter() {
     rememberRef.current = next;
     setRememberState(next);
     if (next) {
-      setCookie(REMEMBER_COOKIE, "1");
+      setStored(REMEMBER_COOKIE, "1");
       setSelectedState(current => {
         writeFilterCookie(current);
         return current;
       });
     } else {
-      deleteCookie(REMEMBER_COOKIE);
-      deleteCookie(FILTER_COOKIE);
+      deleteStored(REMEMBER_COOKIE);
+      deleteStored(FILTER_COOKIE);
       // Keep whatever's selected for the rest of this visit — opting out
       // only stops it from being remembered next time, it doesn't reset it now.
     }
